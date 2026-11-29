@@ -98,11 +98,22 @@ function languageOf(path) {
   const ext = path.slice(path.lastIndexOf('.') + 1).toLowerCase()
   const map = {
     js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript',
-    ts: 'typescript', tsx: 'typescript',
+    ts: 'typescript', tsx: 'typescript', vue: 'vue', svelte: 'svelte', astro: 'astro',
     py: 'python', rb: 'ruby', go: 'go', rs: 'rust', java: 'java',
-    c: 'c', h: 'c', cpp: 'cpp', hpp: 'cpp', cs: 'csharp',
+    c: 'c', h: 'c', cpp: 'cpp', hpp: 'cpp', cc: 'cpp', cxx: 'cpp',
+    cs: 'csharp', fs: 'fsharp', vb: 'visualbasic',
+    kt: 'kotlin', kts: 'kotlin', swift: 'swift', m: 'objectivec', mm: 'objectivec',
+    dart: 'dart', lua: 'lua', luau: 'luau', php: 'php', pl: 'perl', r: 'r', jl: 'julia',
+    ex: 'elixir', exs: 'elixir', clj: 'clojure', scala: 'scala', sol: 'solidity',
+    gd: 'gdscript', tscn: 'godot-scene', tres: 'godot-scene', godot: 'godot-scene',
+    // Unity serialises scenes, prefabs, materials and import settings as YAML.
+    unity: 'unity-scene', prefab: 'unity-scene', asset: 'unity-scene',
+    mat: 'unity-scene', anim: 'unity-scene', controller: 'unity-scene', meta: 'yaml',
+    asmdef: 'json', asmref: 'json', uxml: 'xml', uss: 'css', tss: 'css',
+    shader: 'shader', cginc: 'shader', hlsl: 'shader', glsl: 'shader', compute: 'shader',
+    shadergraph: 'shader', gdshader: 'shader',
     html: 'html', css: 'css', scss: 'css', json: 'json', md: 'markdown',
-    yml: 'yaml', yaml: 'yaml', sh: 'shell', sql: 'sql',
+    yml: 'yaml', yaml: 'yaml', sh: 'shell', sql: 'sql', tf: 'terraform', proto: 'protobuf',
   }
   return map[ext] ?? 'text'
 }
@@ -128,6 +139,15 @@ const SYMBOL_PATTERNS = {
   java: [
     { re: /^\s*(?:public|private|protected)?\s*(?:static\s+)?(?:\w+\s+)?(\w+)\s*\([^)]*\)\s*\{/, kind: 'method' },
     { re: /^\s*(?:public|private)?\s*class\s+(\w+)/, kind: 'class' },
+  ],
+  csharp: [
+    { re: /^\s*(?:\[[^\]]*\]\s*)*(?:public|internal|protected|private)?\s*(?:static\s+)?(?:sealed\s+)?(?:abstract\s+)?(?:partial\s+)?class\s+(\w+)/, kind: 'class' },
+    { re: /^\s*(?:public|internal|protected|private)?\s*(?:static\s+)?(?:readonly\s+)?(?:sealed\s+)?(?:partial\s+)?(?:struct|interface|enum|record)\s+(\w+)/, kind: 'type' },
+    { re: /^\s*(?:\[[^\]]*\]\s*)*(?:public|internal|protected|private)\s+(?:static\s+)?(?:async\s+)?(?:virtual\s+|override\s+|new\s+)?(?:[\w<>\[\],.?]+\s+)+(\w+)\s*\([^;]*$/, kind: 'method' },
+  ],
+  gdscript: [
+    { re: /^\s*class_name\s+(\w+)/, kind: 'class' },
+    { re: /^\s*func\s+(\w+)/, kind: 'function' },
   ],
 }
 

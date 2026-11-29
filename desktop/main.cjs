@@ -8,9 +8,20 @@ const path = require('node:path')
 const { spawn, spawnSync } = require('node:child_process')
 const { supportsTextFile } = require('./textFileTypes.cjs')
 
+// Generated output is never part of the project the agent should reason about.
+// The game-engine entries matter most: a Unity `Library/` folder holds tens of
+// thousands of derived files, and walking it would fill the snapshot with noise.
 const SKIP_DIRECTORIES = new Set([
-  '.git', '.hg', '.svn', 'node_modules', 'dist', 'build', 'release', '.venv', 'venv',
-  'coverage', '.next', '.turbo', 'training/runs', 'traces',
+  '.git', '.hg', '.svn', 'node_modules', 'dist', 'build', 'builds', 'release', '.venv', 'venv',
+  'coverage', '.next', '.turbo', '.nuxt', '.svelte-kit', '.cache', '.parcel-cache',
+  'training/runs', 'traces',
+  // Unity
+  'Library', 'Temp', 'Obj', 'Logs', 'UserSettings', 'MemoryCaptures', 'Recordings',
+  // Unreal
+  'Intermediate', 'Saved', 'DerivedDataCache', 'Binaries',
+  // .NET, Java, mobile, Python, Rust and Go toolchains
+  'bin', 'obj', '.vs', '.idea', '.gradle', 'Pods', '.dart_tool', '.kotlin',
+  '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', 'target', 'vendor',
 ])
 const MAX_FILE_BYTES = 5_000_000
 const MAX_WORKSPACE_BYTES = 50_000_000

@@ -85,6 +85,27 @@ export function parseImports(path, content, files) {
     return imports
   }
 
+  // C# imports a namespace, not a file, so nothing local can be resolved from it.
+  // Recording it still tells the model what the script depends on (UnityEngine.UI,
+  // TMPro, System.Linq…) without inventing an unresolved-import warning.
+  if (ext === 'cs') {
+    for (let i = 0; i < lines.length; i++) {
+      const match = lines[i].match(/^\s*using\s+(?:static\s+)?([\w.]+)\s*;/)
+      if (!match?.[1]) continue
+      imports.push({ specifier: match[1], line: i + 1, external: true, resolved: null })
+    }
+    return imports
+  }
+
+  if (ext === 'gd') {
+    for (let i = 0; i < lines.length; i++) {
+      for (const match of lines[i].matchAll(/(?:preload|load)\s*\(\s*["']res:\/\/([^"']+)["']/g)) {
+        imports.push({ specifier: `res://${match[1]}`, line: i + 1, external: false, resolved: match[1] })
+      }
+    }
+    return imports
+  }
+
   if (ext === 'py') {
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]
@@ -137,9 +158,11 @@ function buildDirectories(index, files) {
   index.directories = directories
 }
 
-function detectFrameworks(index) {
+function detectFrameworks(index, files = {}) {
   const all = { ...(index.packageInfo?.dependencies ?? {}), ...(index.packageInfo?.devDependencies ?? {}) }
   const names = Object.keys(all)
+  const paths = Object.keys(files ?? {})
+  const hasFile = (test) => paths.some(test)
   const checks = [
     ['React', 'react'],
     ['Vue', 'vue'],
@@ -155,13 +178,44 @@ function detectFrameworks(index) {
   ]
   index.frameworks = checks.filter(([, dependency]) => names.includes(dependency)).map(([label]) => label)
   index.packageNames = names
+
+  // A project is not always a JavaScript one. These markers are what makes the
+  // stack line honest for a Unity, Unreal, Godot, .NET, Rust or Go repository,
+  // where package.json does not exist at all.
+  const markers = [
+    ['Unity', () => files['ProjectSettings/ProjectVersion.txt'] || hasFile((path) => path.endsWith('.unity'))],
+    ['Unreal Engine', () => hasFile((path) => path.endsWith('.uproject'))],
+    ['Godot', () => Boolean(files['project.godot'])],
+    ['.NET', () => hasFile((path) => path.endsWith('.csproj') || path.endsWith('.sln'))],
+    ['Rust', () => Boolean(files['Cargo.toml'])],
+    ['Go', () => Boolean(files['go.mod'])],
+    ['Python', () => Boolean(files['pyproject.toml'] || files['requirements.txt'])],
+    ['Java', () => Boolean(files['pom.xml'] || files['build.gradle'] || files['build.gradle.kts'])],
+    ['Flutter', () => Boolean(files['pubspec.yaml'])],
+    ['PHP', () => Boolean(files['composer.json'])],
+    ['Ruby', () => Boolean(files['Gemfile'])],
+  ]
+  for (const [label, present] of markers) {
+    if (index.frameworks.includes(label)) continue
+    try {
+      if (present()) index.frameworks.push(label)
+    } catch {
+      // A marker test must never break indexing.
+    }
+  }
 }
 
 function detectEntryPoints(index, files) {
   const points = []
   const main = index.packageInfo?.main
   if (main) points.push(main.replace(/^\.\//, ''))
-  for (const candidate of ['src/main.jsx', 'src/main.js', 'src/index.js', 'src/index.ts', 'src/App.jsx', 'index.html']) {
+  const candidates = [
+    'src/main.jsx', 'src/main.js', 'src/index.js', 'src/index.ts', 'src/App.jsx', 'index.html',
+    // Non-web projects: the file a run should read first to learn the entry path.
+    'Program.cs', 'main.py', 'main.go', 'src/main.rs', 'lib/main.dart',
+    'Assets/Scripts/GameManager.cs', 'Assets/Scripts/Main.cs',
+  ]
+  for (const candidate of candidates) {
     if (files[candidate] && !points.includes(candidate)) points.push(candidate)
   }
   index.entryPoints = points.slice(0, 6)
@@ -207,7 +261,7 @@ export function buildWorkspaceIndex(files) {
   const packageInfo = files['package.json'] ? safeJson(files['package.json']) : null
   index.packageInfo = packageInfo
   index.scripts = packageInfo?.scripts ?? {}
-  detectFrameworks(index)
+  detectFrameworks(index, files)
   detectEntryPoints(index, files)
   buildDirectories(index, files)
   recomputeDependents(index)
@@ -420,6 +474,15 @@ export function detectVerificationCommands(index) {
   }
   if (scripts.lint) add('lint', 'lint', manager === 'npm' ? 'npm run lint' : `${manager} run lint`)
   if (scripts.build) add('build', 'build', manager === 'npm' ? 'npm run build' : `${manager} run build`)
+
+  // A project outside the npm world still has a real check. Unity builds need the
+  // editor and are deliberately absent; .NET, Rust and Go compile headlessly.
+  if (!checks.some((check) => check.id === 'build')) {
+    const stacks = index.frameworks ?? []
+    if (stacks.includes('.NET')) add('build', null, 'dotnet build')
+    else if (stacks.includes('Rust')) add('build', null, 'cargo check')
+    else if (stacks.includes('Go')) add('build', null, 'go build ./...')
+  }
   return checks
 }
 

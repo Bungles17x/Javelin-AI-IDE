@@ -109,6 +109,12 @@ export function classifyModelError(error) {
   if (isErrorCode(error?.code)) return error.code
   const message = String(error?.message ?? error ?? '')
 
+  // A prompt-size rejection often mentions an API key in the same breath ("add an
+  // API key to unlock long prompts"), which used to classify a 413 as a bad
+  // credential. The size failure is checked first so it reports as a failed call.
+  if (/\b413\b|prompt too long|too many characters|context length|maximum context/i.test(message)) {
+    return ERROR_CODES.MODEL_FAILED
+  }
   if (/requires an api key|api.key|unauthorized|invalid api|401\b|403\b|authentication/i.test(message)) {
     return ERROR_CODES.MODEL_AUTH
   }

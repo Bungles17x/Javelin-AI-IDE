@@ -16,7 +16,14 @@
  * provider is refused before any request is made.
  */
 
-import { getProvider, installId, parseToolArguments, salvageToolCallsFromText } from '../lib/providers.js'
+import {
+  fitRequestToPromptLimit,
+  getProvider,
+  installId,
+  parseToolArguments,
+  promptCharLimit,
+  salvageToolCallsFromText,
+} from '../lib/providers.js'
 import { enqueueProviderRequest } from '../lib/providerQueue.js'
 import { LOCAL_MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS } from './limits.js'
 
@@ -370,6 +377,11 @@ async function requestCompletionUnqueued({
   if (!transport) throw new Error('No model transport was configured.')
   const startedAt = Date.now()
   let lastError = null
+  // The free keyless routes cap the whole request (messages plus tool schemas) at
+  // 16,000 characters. Fit it once here so every attempt sends something the
+  // route accepts, instead of ending a long run with an unactionable 413.
+  const promptLimit = promptCharLimit(transport.providerId)
+  const fitted = fitRequestToPromptLimit(messages, tools, promptLimit)
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (signal?.aborted) throw abortError()
@@ -409,7 +421,7 @@ async function requestCompletionUnqueued({
     if (transport.headers) Object.assign(headers, transport.headers)
     const body = {
       model: transport.model,
-      messages,
+      messages: fitted.messages,
       temperature,
       // Ask for a real output budget: some servers default to a few hundred tokens,
       // which truncates any file worth writing. A local model gets a smaller one so
@@ -419,9 +431,9 @@ async function requestCompletionUnqueued({
       // `required` breaks a model out of prose-only replies. It is sent to hosted
       // providers and to Javelin's own server (both accept it); other local runtimes
       // are left alone, because not every OpenAI-compatible server implements it.
-      ...(tools?.length
+      ...(fitted.tools?.length
         ? {
-          tools,
+          tools: fitted.tools,
           ...(transport.hosted || transport.providerId === 'javelinlocal'
             ? { tool_choice: toolChoice ?? 'auto' }
             : {}),
@@ -456,7 +468,14 @@ async function requestCompletionUnqueued({
 
       if (!response.ok) {
         const detail = await readErrorMessage(response)
-        const error = new Error(`Provider error ${response.status}: ${detail || response.statusText}`)
+        const ceiling = Number.isFinite(promptLimit) ? `${promptLimit.toLocaleString()} characters` : 'a limited prompt'
+        const error = new Error(
+          response.status === 413
+            ? `Provider error 413: this route accepts ${ceiling} per request, counting messages and tools. ` +
+              'The request was already trimmed to fit, so the conversation has outgrown it. Start a new task, ' +
+              'add a Pollinations API key at https://enter.pollinations.ai, or choose a provider with a larger context in Settings.'
+            : `Provider error ${response.status}: ${detail || response.statusText}`,
+        )
         error.status = response.status
         throw error
       }

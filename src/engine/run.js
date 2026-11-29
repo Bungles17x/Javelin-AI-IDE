@@ -18,7 +18,7 @@
  */
 
 import { TOOL_DEFS, signatureOf, normalizeToolArgs } from '../lib/agentTools.js'
-import { PROVIDERS } from '../lib/providers.js'
+import { PROVIDERS, promptCharLimit } from '../lib/providers.js'
 import { ERROR_CODES, classifyModelError } from './errors.js'
 import { dropLastAssistantText } from './memory.js'
 import { missingRequestedPaths, requestedPaths } from './taskPaths.js'
@@ -246,6 +246,19 @@ export async function runAgent({
       const code = classifyModelError(error)
       emit({ type: 'error', error: error.message, code })
       return finish('failed', error.message, code)
+    }
+  }
+
+  // A free keyless route caps the entire request well below a normal context
+  // window, so the transcript budget has to start where that route will accept
+  // it. Otherwise every turn is silently trimmed at the last moment.
+  if (transport) {
+    const promptLimit = promptCharLimit(transport.providerId)
+    if (Number.isFinite(promptLimit)) {
+      memory.contextChars = Math.min(
+        memory.contextChars ?? DEFAULT_CONTEXT_CHARS,
+        Math.max(4_000, Math.floor(promptLimit * 0.6)),
+      )
     }
   }
 

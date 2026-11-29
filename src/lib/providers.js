@@ -15,6 +15,16 @@ import { enqueueProviderRequest, providerHasSingleRequestSlot } from './provider
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]', '0.0.0.0'])
 
 /**
+ * Character ceiling of the free Classic API behind the keyless cloud routes.
+ *
+ * It counts every message and every tool definition together and answers
+ * `413 Prompt too long` above 16,000 characters — about a quarter of a normal
+ * chat window. Requests are trimmed to this before they are sent, so a large
+ * project becomes a smaller request instead of a failed turn.
+ */
+export const KEYLESS_CLASSIC_LIMIT = 16_000
+
+/**
  * Does this provider need the local Ollama runtime at all?
  *
  * Only a loopback endpoint does. A hosted provider must never start, probe or require
@@ -48,6 +58,7 @@ export const PROVIDERS = {
     freeTier: true,
     vision: false,
     installHeader: true,
+    maxPromptChars: KEYLESS_CLASSIC_LIMIT,
     models: [
       { id: 'javelin', label: 'Javelin Cloud' },
       { id: 'javelin-fast', label: 'Javelin Cloud (fast)' },
@@ -75,6 +86,7 @@ export const PROVIDERS = {
     hosted: true,
     freeTier: true,
     vision: false,
+    maxPromptChars: KEYLESS_CLASSIC_LIMIT,
     models: [
       { id: 'openai-fast', label: 'Javelin Cloud Direct (fast)' },
       { id: 'openai', label: 'Javelin Cloud Direct' },
@@ -300,6 +312,138 @@ export function getProvider(id) {
   return PROVIDERS[id] ?? PROVIDERS[DEFAULT_PROVIDER]
 }
 
+/**
+ * Characters one request may carry for this provider.
+ *
+ * `Infinity` means the provider publishes no such limit; only the free keyless
+ * routes are capped, because only they answer 413 above 16,000 characters.
+ */
+export function promptCharLimit(providerId) {
+  const provider = PROVIDERS[providerId]
+  return Number.isFinite(provider?.maxPromptChars) && provider.maxPromptChars > 0
+    ? provider.maxPromptChars
+    : Infinity
+}
+
+function contentChars(content) {
+  if (typeof content === 'string') return content.length
+  try {
+    return JSON.stringify(content ?? '').length
+  } catch {
+    return 0
+  }
+}
+
+/**
+ * Size of a request the way a provider counts it: every message, every tool call
+ * payload and every tool schema, plus a small per-message overhead.
+ */
+export function measureRequestChars(messages, tools) {
+  let total = 0
+  for (const message of messages ?? []) {
+    total += contentChars(message?.content) + 24
+    if (message?.tool_calls) total += contentChars(message.tool_calls)
+  }
+  if (tools?.length) total += contentChars(tools)
+  return total
+}
+
+function compactParameter(parameter) {
+  if (!parameter || typeof parameter !== 'object') return parameter
+  const next = { ...parameter }
+  if (typeof next.description === 'string' && next.description.length > 80) {
+    next.description = next.description.slice(0, 80)
+  }
+  return next
+}
+
+/** Shorten a tool schema's prose while keeping every name, type and argument. */
+function compactToolDefinition(tool) {
+  const fn = tool?.function
+  if (!fn) return tool
+  const parameters = fn.parameters && typeof fn.parameters === 'object'
+    ? {
+      ...fn.parameters,
+      ...(fn.parameters.properties
+        ? {
+          properties: Object.fromEntries(
+            Object.entries(fn.parameters.properties).map(([key, value]) => [key, compactParameter(value)]),
+          ),
+        }
+        : {}),
+    }
+    : fn.parameters
+  return {
+    ...tool,
+    function: {
+      ...fn,
+      description: typeof fn.description === 'string' ? fn.description.slice(0, 160) : fn.description,
+      parameters,
+    },
+  }
+}
+
+const PROMPT_TRIM_MARKER = '\n… [omitted to fit this provider\u2019s prompt limit]'
+
+/**
+ * Fit a request into a provider's character ceiling.
+ *
+ * Order matters. Tool schemas lose their prose first — a terse tool still works,
+ * while a missing tool breaks the run. Then older turns are replaced with a short
+ * marker, oldest first, keeping the system prompt and the first user instruction
+ * (that is the task). Messages are never removed, so every tool call keeps its
+ * result and the provider does not reject an unpaired `tool` message.
+ *
+ * @returns {{messages: object[], tools: object[]|undefined, chars: number, trimmed: boolean}}
+ */
+export function fitRequestToPromptLimit(messages, tools, limit) {
+  const list = Array.isArray(messages) ? messages.map((message) => ({ ...message })) : []
+  let defs = Array.isArray(tools) && tools.length ? tools : undefined
+  const max = Number.isFinite(limit) && limit > 0 ? limit : Infinity
+  const total = () => measureRequestChars(list, defs)
+  const before = total()
+  if (before <= max) return { messages: list, tools: defs, chars: before, trimmed: false }
+
+  if (defs && contentChars(defs) > max * 0.4) {
+    defs = defs.map(compactToolDefinition)
+  }
+
+  const shorten = (index, keep) => {
+    const content = list[index]?.content
+    if (typeof content !== 'string' || content.length <= keep) return
+    list[index] = { ...list[index], content: `${content.slice(0, keep)}${PROMPT_TRIM_MARKER}` }
+  }
+
+  const protectedIndex = list.findIndex((message) => message.role === 'user')
+  for (const keep of [800, 200, 60]) {
+    for (let index = 1; index < list.length && total() > max; index += 1) {
+      if (index === protectedIndex) continue
+      shorten(index, keep)
+    }
+    if (total() <= max) break
+  }
+
+  // Last resort: the operating rules are shortened only when nothing else is left.
+  for (let index = 0; index < list.length && total() > max; index += 1) {
+    if (list[index]?.role !== 'system') continue
+    shorten(index, Math.max(400, Math.floor(max * 0.15)))
+  }
+
+  return { messages: list, tools: defs, chars: total(), trimmed: true }
+}
+
+/** Actionable text for a provider that still answers 413 after trimming. */
+function promptTooLongMessage(provider, providerId) {
+  const limit = promptCharLimit(providerId)
+  const ceiling = Number.isFinite(limit) ? `${limit.toLocaleString()} characters` : 'a limited prompt'
+  return (
+    `Provider error 413: ${provider.label ?? providerId} accepts ${ceiling} per request, counting messages and tools. ` +
+    'The request was already trimmed to fit, so this conversation has outgrown the free route. Start a new chat, ' +
+    'or add a Pollinations API key at https://enter.pollinations.ai (it unlocks long prompts and every model), ' +
+    'or pick a provider with a larger context in Settings.'
+  )
+}
+
 /** Models for a provider, falling back to the custom free-text model. */
 export function modelsFor(providerId, customModel) {
   const provider = getProvider(providerId)
@@ -415,13 +559,18 @@ async function streamCompletionUnqueued({
   // Javelin Cloud counts its free allowance per install, not per account.
   if (hosted && provider.installHeader) headers['x-javelin-install'] = installId()
 
+  // A free keyless route counts messages and tool schemas together against a
+  // 16,000-character ceiling. Fit the request before the send so a large project
+  // is trimmed into a smaller request instead of failing with a 413.
+  const fitted = fitRequestToPromptLimit(messages, tools, promptCharLimit(selectedProviderId))
+
   const body = {
     model,
-    messages,
+    messages: fitted.messages,
     temperature,
     stream: true,
     ...(Number.isFinite(maxTokens) && maxTokens > 0 ? { max_tokens: Math.floor(maxTokens) } : {}),
-    ...(tools?.length ? { tools, tool_choice: 'auto' } : {}),
+    ...(fitted.tools?.length ? { tools: fitted.tools, tool_choice: 'auto' } : {}),
     // Ask hosted providers to include the usage totals in the final chunk so
     // signed-in token accounting can use exact numbers when they are offered.
     ...(hosted ? { stream_options: { include_usage: true } } : {}),
@@ -482,6 +631,9 @@ async function streamCompletionUnqueued({
       detail = parsed?.error?.message || JSON.stringify(parsed)
     } catch {
       detail = await res.text().catch(() => '')
+    }
+    if (res.status === 413) {
+      throw codeError(new Error(promptTooLongMessage(provider, selectedProviderId)), ERROR_CODES.MODEL_FAILED)
     }
     if (res.status === 404) {
       throw codeError(new Error(`Model "${model}" not found (404) at ${url}. ${provider.help}`), ERROR_CODES.MODEL_CONFIG)
