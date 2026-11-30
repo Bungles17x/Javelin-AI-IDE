@@ -18,6 +18,7 @@
 
 import {
   fitRequestToPromptLimit,
+  freeLimitMessage,
   getProvider,
   installId,
   parseToolArguments,
@@ -524,7 +525,9 @@ async function requestCompletionUnqueued({
               'add a Pollinations API key at https://enter.pollinations.ai, or choose a provider with a larger context in Settings.'
             : response.status === 429
               ? providerBusyMessage(busyWaitedMs)
-              : `Provider error ${response.status}: ${detail || response.statusText}`,
+              : response.status === 402
+                ? freeLimitMessage(getProvider(transport.providerId), detail)
+                : `Provider error ${response.status}: ${detail || response.statusText}`,
         )
         error.status = response.status
         throw error

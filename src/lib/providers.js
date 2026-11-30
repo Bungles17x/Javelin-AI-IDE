@@ -529,6 +529,25 @@ export function fitRequestToPromptLimit(messages, tools, limit) {
   return { messages: list, tools: defs, chars: total(), trimmed: true, limit: ceiling }
 }
 
+/**
+ * Actionable text for a 402 free-allowance rejection.
+ *
+ * A free keyless route counts replies per IP per day and answers 402 with its
+ * own reset time. That text also advertises an API key, which made the failure
+ * look like a rejected credential — nothing about the request's credentials is
+ * wrong here, so the message says so and keeps the provider's reset wording.
+ */
+export function freeLimitMessage(provider, detail) {
+  const quote = String(detail ?? '').trim()
+  const label = provider?.label ?? 'This free route'
+  const headline = quote || `${label} has used its free daily allowance.`
+  return (
+    `Provider error 402: ${headline} Your credential is not the problem — this route is out of ` +
+    'free replies for now. Wait for the reset, switch provider in Settings, or add a Pollinations ' +
+    'API key at https://enter.pollinations.ai to lift the daily limit.'
+  )
+}
+
 /** Actionable text for a provider that still answers 413 after trimming. */
 function promptTooLongMessage(provider, providerId) {
   const limit = promptCharLimit(providerId)
@@ -758,6 +777,9 @@ async function streamCompletionUnqueued({
     }
     if (res.status === 429) {
       throw codeError(new Error(providerBusyMessage(busyWaitedMs)), ERROR_CODES.MODEL_BUSY)
+    }
+    if (res.status === 402) {
+      throw codeError(new Error(freeLimitMessage(provider, detail)), ERROR_CODES.MODEL_QUOTA)
     }
     if (res.status === 404) {
       throw codeError(new Error(`Model "${model}" not found (404) at ${url}. ${provider.help}`), ERROR_CODES.MODEL_CONFIG)

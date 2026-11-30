@@ -182,6 +182,22 @@ console.log('\n7. A busy one-slot route is not reported as a rejected credential
     classifyModelError(new Error('Provider error 401: invalid api key')) === ERROR_CODES.MODEL_AUTH)
 }
 
+console.log('\n7b. A used-up free daily allowance is not reported as a rejected credential')
+{
+  // The provider's own wording: it explains the daily cap and offers an API key in
+  // the same sentence, which used to be classified as ER.0102.
+  const message =
+    'Provider error 402: Free limit reached: 100 replies a day per IP. It resets at 00:00 UTC, in 4 hours. ' +
+    'Get unlimited replies with a Pollinations API key at https://enter.pollinations.ai/?ref=text'
+  check('a 402 daily limit classifies as ER.0108',
+    classifyModelError(new Error(message)) === ERROR_CODES.MODEL_QUOTA,
+    classifyModelError(new Error(message)))
+  check('a bare quota message classifies as ER.0108',
+    classifyModelError(new Error('daily allowance used up')) === ERROR_CODES.MODEL_QUOTA)
+  check('a real rejected key still classifies as ER.0102',
+    classifyModelError(new Error('Provider error 401: invalid api key')) === ERROR_CODES.MODEL_AUTH)
+}
+
 console.log('\n8. Chat waits for a busy slot instead of failing the send')
 {
   const originalFetch = globalThis.fetch

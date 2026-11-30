@@ -25,6 +25,7 @@ Where the code appears:
 | `ER.0105` | The model configuration is invalid | Missing key for a hosted provider, non-https endpoint, remote URL on a local provider, or an unknown model id. |
 | `ER.0106` | The model call failed | A non-retryable HTTP error (400, 422, 5xx after retries) or an unexpected provider response. The summary includes the status and detail. |
 | `ER.0107` | The model is still busy with another request | A one-slot free route (Javelin Cloud Direct / Pollinations Classic) answered 429 after the request waited up to 180s for the slot. The route frees its slot only when the reply it is already generating ends (a plus-45s cooldown), and stopping a run in the IDE does not cancel that generation. Wait for the earlier reply to finish, then send again; a Pollinations API key allows parallel requests. |
+| `ER.0108` | The free daily limit was reached | A free route answered 402 because its per-IP daily allowance (e.g. 100 replies a day on the keyless Classic API) is used up. The error says when it resets and that the credential is fine. Wait for the reset, switch provider, or add a Pollinations API key to lift the limit. |
 
 ## 02 — Loop bounds (the run was stopped to prevent a loop)
 

@@ -27,6 +27,7 @@ export const ERROR_CODES = Object.freeze({
   MODEL_CONFIG: 'ER.0105',
   MODEL_FAILED: 'ER.0106',
   MODEL_BUSY: 'ER.0107',
+  MODEL_QUOTA: 'ER.0108',
 
   STEP_LIMIT: 'ER.0201',
   NO_ACTION: 'ER.0202',
@@ -59,6 +60,7 @@ export const ERROR_TITLES = Object.freeze({
   [ERROR_CODES.MODEL_CONFIG]: 'The model configuration is invalid',
   [ERROR_CODES.MODEL_FAILED]: 'The model call failed',
   [ERROR_CODES.MODEL_BUSY]: 'The model is still busy with another request',
+  [ERROR_CODES.MODEL_QUOTA]: 'The free daily limit was reached',
   [ERROR_CODES.STEP_LIMIT]: 'The step limit was reached',
   [ERROR_CODES.NO_ACTION]: 'The model never took a tool action',
   [ERROR_CODES.IDENTICAL_RESPONSES]: 'The model repeated the same response',
@@ -123,7 +125,13 @@ export function classifyModelError(error) {
   if (/\b429\b|still running|still busy|still answering|one request at a time|too many requests|rate limit/i.test(message)) {
     return ERROR_CODES.MODEL_BUSY
   }
-  if (/requires an api key|api.key|unauthorized|invalid api|401\b|403\b|authentication/i.test(message)) {
+  // A used-up free allowance answers 402 and advertises an API key in the same
+  // sentence, which used to be read as a rejected credential. Nothing about the
+  // request's credentials is wrong; the route is simply out of free replies.
+  if (/\b402\b|free limit|daily limit|daily allowance|quota|allowance (?:is )?(?:used|reached)|resets at/i.test(message)) {
+    return ERROR_CODES.MODEL_QUOTA
+  }
+  if (/requires an api key|api[ _-]?key|unauthorized|invalid api|401\b|403\b|authentication/i.test(message)) {
     return ERROR_CODES.MODEL_AUTH
   }
   if (/must use https|no model is selected|not configured|disabled|invalid provider|unknown provider/i.test(message)) {
