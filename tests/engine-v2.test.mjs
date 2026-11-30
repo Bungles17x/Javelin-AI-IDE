@@ -203,6 +203,36 @@ console.log('\n3. Retries, timeouts and usage')
     globalThis.fetch = originalFetchSlow
   }
 
+  // A provider that takes a while to produce its first token is queueing or
+  // reasoning, not stalling: the idle guard must not start until a byte arrives.
+  const originalFetchFirstByte = globalThis.fetch
+  globalThis.fetch = async () => {
+    const body = new ReadableStream({
+      async start(controller) {
+        await new Promise((resolve) => setTimeout(resolve, 250))
+        controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"late"}}]}\n\n'))
+        controller.enqueue(new TextEncoder().encode('data: [DONE]\n\n'))
+        controller.close()
+      },
+    })
+    return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+  }
+  try {
+    let slowFirst = null
+    try {
+      slowFirst = await requestCompletion({
+        transport: resolveTransport({ providerId: 'javelin', model: 'm' }),
+        messages: [{ role: 'user', content: 'hi' }],
+        timeoutMs: 5_000,
+        idleTimeoutMs: 60,
+        maxRetries: 0,
+      })
+    } catch (error) { slowFirst = error.message }
+    check('a slow first token is not mistaken for a stall', slowFirst?.content === 'late', String(slowFirst))
+  } finally {
+    globalThis.fetch = originalFetchFirstByte
+  }
+
   const originalFetch3 = globalThis.fetch
   globalThis.fetch = async (_url, init) => {
     // A server that accepts the request and then never streams anything.
@@ -219,11 +249,14 @@ console.log('\n3. Retries, timeouts and usage')
       await requestCompletion({
         transport: resolveTransport({ providerId: 'javelin', model: 'm' }),
         messages: [{ role: 'user', content: 'hi' }],
+        timeoutMs: 1_000,
         idleTimeoutMs: 60,
         maxRetries: 0,
       })
     } catch (error) { message = error.message }
-    check('a stalled stream fails instead of hanging', /stopped responding/.test(message), message)
+    // Nothing ever arrives, so the first-byte (wall-clock) deadline is what
+    // applies; the idle guard only starts once a stream has produced a byte.
+    check('a server that never streams fails instead of hanging', /did not finish within|stopped responding/.test(message), message)
     check('the stall is detected quickly', Date.now() - started < 3000, String(Date.now() - started))
   } finally {
     globalThis.fetch = originalFetch3

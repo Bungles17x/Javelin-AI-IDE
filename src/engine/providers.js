@@ -393,7 +393,13 @@ async function requestCompletionUnqueued({
       controller.abort()
     }, timeoutMs)
     let idleTimer = null
+    // Silence before the first byte is not a stall: the provider may still be
+    // queueing or reasoning, and the wall-clock limit above already bounds that
+    // wait. The idle guard exists for a stream that started and then went quiet,
+    // so arming it up front would cut a slow first token short at 45s.
+    let sawActivity = false
     const armIdle = () => {
+      if (!sawActivity) return
       if (idleTimer) clearTimeout(idleTimer)
       idleTimer = setTimeout(() => {
         timedOut = `The model stopped responding for ${Math.round(idleTimeoutMs / 1000)}s.`
@@ -405,6 +411,7 @@ async function requestCompletionUnqueued({
     // slow model that keeps streaming is making progress, so only the idle timeout and
     // the run's own time budget apply.
     const noteActivity = () => {
+      sawActivity = true
       if (!totalCleared) {
         totalCleared = true
         clearTimeout(totalTimer)
@@ -443,7 +450,6 @@ async function requestCompletionUnqueued({
     }
 
     try {
-      armIdle()
       let response
       try {
         response = await fetch(transport.url, {
