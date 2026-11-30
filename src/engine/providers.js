@@ -29,7 +29,7 @@ import { LOCAL_MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS } from './limits.js'
 
 /** Extra attempts after the first request. */
 export const MAX_MODEL_RETRIES = 2
-export const DEFAULT_TIMEOUT_MS = 120_000
+export const DEFAULT_TIMEOUT_MS = 200_000
 export const DEFAULT_IDLE_TIMEOUT_MS = 45_000
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])

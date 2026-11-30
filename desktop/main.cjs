@@ -473,7 +473,7 @@ ipcMain.handle('workspace:run-command', async (event, id, command) => {
   }
   return new Promise((resolve) => {
     const child = spawn(command, { cwd: workspaceRoot, shell: true, windowsHide: true })
-    const timeout = setTimeout(() => child.kill(), 120_000)
+    const timeout = setTimeout(() => child.kill(), 200_000)
     let stdout = ''
     let stderr = ''
     const append = (current, chunk) => `${current}${chunk.toString('utf8')}`.slice(-200_000)

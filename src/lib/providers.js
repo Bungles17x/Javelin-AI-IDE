@@ -577,7 +577,7 @@ async function streamCompletionUnqueued({
   }
 
   // A provider that never answers must not leave the UI spinning forever.
-  const timeoutMs = 90_000
+  const timeoutMs = 200_000
   const controller = new AbortController()
   let timedOut = false
   const timer = setTimeout(() => {

@@ -268,12 +268,121 @@ export function buildWorkspaceIndex(files) {
   return index
 }
 
-/** Rebuild from the live workspace. Cheap enough to run after a change. */
-export function refreshProjectIndex(memory, workspace) {
+/**
+ * Merge a handful of changed files into an existing index.
+ *
+ * Only `changedPaths` are parsed again; every other file keeps the symbols, lines
+ * and imports it already had. The derived views (languages, dependents, layout,
+ * frameworks, entry points) are rebuilt from the merged maps, which is linear in
+ * file count but does no regex work over unchanged content.
+ */
+export function patchWorkspaceIndex(previous, files, changedPaths = []) {
+  const next = {
+    ...previous,
+    files: new Map(previous.files),
+    symbols: new Map(previous.symbols),
+    languages: new Map(previous.languages),
+    imports: new Map(previous.imports),
+    dependents: new Map(previous.dependents ?? []),
+    directories: new Map(previous.directories ?? []),
+    frameworks: [...(previous.frameworks ?? [])],
+    entryPoints: [...(previous.entryPoints ?? [])],
+    packageNames: [...(previous.packageNames ?? [])],
+    packageManager: previous.packageManager,
+    packageInfo: previous.packageInfo ?? null,
+    scripts: previous.scripts ?? {},
+  }
+  const known = new Set(Object.keys(files))
+  let totalLines = previous.totalLines ?? 0
+
+  for (const path of changedPaths) {
+    const oldMeta = next.files.get(path)
+    if (oldMeta) {
+      totalLines -= oldMeta.lines ?? 0
+      const languageCount = next.languages.get(oldMeta.lang) ?? 0
+      if (languageCount <= 1) next.languages.delete(oldMeta.lang)
+      else next.languages.set(oldMeta.lang, languageCount - 1)
+      for (const symbol of oldMeta.symbols ?? []) {
+        const refs = next.symbols.get(symbol)
+        if (!refs) continue
+        const remaining = refs.filter((entry) => entry.path !== path)
+        if (remaining.length) next.symbols.set(symbol, remaining)
+        else next.symbols.delete(symbol)
+      }
+      next.files.delete(path)
+      next.imports.delete(path)
+    }
+
+    const content = files[path]
+    if (typeof content !== 'string') continue
+    // One file is all the existing parser needs to see.
+    const single = buildProjectIndex({ [path]: content })
+    const meta = single.files.get(path)
+    if (!meta) continue
+    next.files.set(path, meta)
+    totalLines += meta.lines ?? 0
+    next.languages.set(meta.lang, (next.languages.get(meta.lang) ?? 0) + 1)
+    for (const [symbol, refs] of single.symbols) {
+      const existing = next.symbols.get(symbol)
+      if (existing) existing.push(...refs)
+      else next.symbols.set(symbol, [...refs])
+    }
+    next.imports.set(path, parseImports(path, content, known))
+    if (path === 'package.json') {
+      const info = safeJson(content)
+      next.packageInfo = info
+      next.scripts = info?.scripts ?? {}
+    }
+  }
+
+  // A change can add or remove the file another file imports, so cached resolutions
+  // are reconciled against the new file set. Only relative JS-style imports are
+  // re-resolved; C# namespaces, Godot res:// paths and Python modules keep theirs.
+  for (const [path, imports] of next.imports) {
+    if (!next.files.has(path)) {
+      next.imports.delete(path)
+      continue
+    }
+    let reconciled = null
+    for (const entry of imports) {
+      if (entry.external || !RELATIVE_IMPORT.test(entry.specifier)) continue
+      const resolved = resolveImport(path, entry.specifier, known).resolved
+      if (resolved === entry.resolved) continue
+      reconciled ??= imports.map((item) => ({ ...item }))
+      reconciled[imports.indexOf(entry)].resolved = resolved
+    }
+    if (reconciled) next.imports.set(path, reconciled)
+  }
+
+  next.totalLines = totalLines
+  next.packageManager = detectPackageManager(files)
+  if (next.packageInfo) {
+    next.scripts = next.packageInfo.scripts ?? {}
+  }
+  detectFrameworks(next, files)
+  detectEntryPoints(next, files)
+  buildDirectories(next, files)
+  recomputeDependents(next)
+  return next
+}
+
+/**
+ * Rebuild from the live workspace after a change.
+ *
+ * A full rebuild splits every file into lines and regex-scans it for symbols and
+ * imports, which on a large project is paid again for every single edit the agent
+ * makes. When the caller knows what changed, only those files are re-parsed.
+ */
+export function refreshProjectIndex(memory, workspace, changedPaths = []) {
   try {
     const files = typeof workspace?.toJSON === 'function' ? workspace.toJSON() : null
     if (!files) return memory.projectIndex ?? null
-    memory.projectIndex = buildWorkspaceIndex(files)
+    const paths = [...new Set((changedPaths ?? []).filter((path) => typeof path === 'string' && path))]
+    const previous = memory.projectIndex
+    const incremental = Boolean(previous?.files?.size) && paths.length > 0 && paths.length <= 32
+    memory.projectIndex = incremental
+      ? patchWorkspaceIndex(previous, files, paths)
+      : buildWorkspaceIndex(files)
     return memory.projectIndex
   } catch {
     return memory.projectIndex ?? null

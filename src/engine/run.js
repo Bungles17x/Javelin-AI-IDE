@@ -503,8 +503,10 @@ export async function runAgent({
     if (outcome.ok && MUTATING_TOOLS.includes(call.name)) {
       // Keep the index and its reverse dependencies current, then check that any
       // relative import the change introduced still resolves inside the workspace.
-      refreshProjectIndex(memory, workspace)
       const changed = outcome.invalidated ?? [outcome.path ?? outcome.dest_path ?? outcome.new_path].filter(Boolean)
+      // Only the files this call touched are re-indexed, so a write costs the edit
+      // rather than a rescan of the whole project.
+      refreshProjectIndex(memory, workspace, changed)
       const warnings = unresolvedImports(memory.projectIndex, changed)
       if (warnings.length) {
         const known = new Set((memory.verificationWarnings ?? []).map((warning) => warning.message))
