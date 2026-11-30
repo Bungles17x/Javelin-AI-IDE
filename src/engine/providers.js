@@ -35,8 +35,15 @@ import { LOCAL_MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS } from './limits.js'
 export const MAX_MODEL_RETRIES = 2
 export const DEFAULT_TIMEOUT_MS = 200_000
 export const DEFAULT_IDLE_TIMEOUT_MS = 45_000
-/** How long a busy one-slot route is given to finish its previous request. */
-export const DEFAULT_BUSY_WAIT_MS = 45_000
+/**
+ * How long a busy one-slot route is given to finish its previous request.
+ *
+ * The free pool answers one request per IP at a time and frees the slot only when
+ * the reply it is generating ends, so an aborted run can keep it busy for a minute
+ * or more; its own cooldown adds 45s. Waiting less than a whole generation turned
+ * work the user could have had into a failure.
+ */
+export const DEFAULT_BUSY_WAIT_MS = 180_000
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
 
@@ -395,10 +402,7 @@ async function requestCompletionUnqueued({
 
     const controller = new AbortController()
     let timedOut = null
-    const totalTimer = setTimeout(() => {
-      timedOut = `The model did not finish within ${Math.round(timeoutMs / 1000)}s.`
-      controller.abort()
-    }, timeoutMs)
+    let totalTimer = null
     let idleTimer = null
     // Silence before the first byte is not a stall: the provider may still be
     // queueing or reasoning, and the wall-clock limit above already bounds that
@@ -424,6 +428,15 @@ async function requestCompletionUnqueued({
         clearTimeout(totalTimer)
       }
       armIdle()
+    }
+    // The wall-clock limit starts once the one-slot route accepts the request:
+    // waiting for a busy slot is not the model being slow.
+    const startClock = () => {
+      if (totalTimer || totalCleared) return
+      totalTimer = setTimeout(() => {
+        timedOut = `The model did not finish within ${Math.round(timeoutMs / 1000)}s.`
+        controller.abort()
+      }, timeoutMs)
     }
     const onAbort = () => controller.abort()
     signal?.addEventListener?.('abort', onAbort, { once: true })
@@ -486,6 +499,7 @@ async function requestCompletionUnqueued({
           busyWaitedMs += slept
           await sleep(slept, controller.signal)
         }
+        startClock()
       } catch (error) {
         if (signal?.aborted) throw abortError()
         if (timedOut) throw new Error(timedOut)

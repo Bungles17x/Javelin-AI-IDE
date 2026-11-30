@@ -1,6 +1,6 @@
 import { enqueueProviderRequest } from '../src/lib/providerQueue.js'
 import { streamCompletion } from '../src/lib/providers.js'
-import { requestCompletion } from '../src/engine/providers.js'
+import { DEFAULT_BUSY_WAIT_MS, requestCompletion } from '../src/engine/providers.js'
 import { classifyModelError, ERROR_CODES } from '../src/engine/errors.js'
 
 let failures = 0
@@ -244,6 +244,44 @@ console.log('\n9. The agent transport waits for a busy slot too')
     })
     check('the busy answers are retried in the same turn', calls === 3, String(calls))
     check('the agent turn succeeds once the slot clears', result.content === 'agent ok', result.content)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+}
+
+console.log('\n10. The wait for a busy slot covers a whole provider generation')
+{
+  check('the wait window is longer than the old 45s', DEFAULT_BUSY_WAIT_MS >= 120_000, String(DEFAULT_BUSY_WAIT_MS))
+  const originalFetch = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls += 1
+    if (calls <= 8) {
+      return new Response(JSON.stringify({ error: { message: 'Your previous request is still running.' } }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json', 'Retry-After': '0.01' },
+      })
+    }
+    return new Response('data: {"choices":[{"delta":{"content":"agent after a long wait"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    })
+  }
+  try {
+    const result = await requestCompletion({
+      transport: {
+        providerId: 'javelinclouddirect',
+        model: 'openai-fast',
+        endpoint: 'https://text.pollinations.ai/openai',
+        url: 'https://text.pollinations.ai/openai/chat/completions',
+        hosted: true,
+        keyless: true,
+      },
+      messages: [{ role: 'user', content: 'agent through a long busy spell' }],
+      maxRetries: 0,
+    })
+    check('eight busy answers are still waited out', calls === 9, String(calls))
+    check('the turn succeeds after the busy spell', result.content === 'agent after a long wait', result.content)
   } finally {
     globalThis.fetch = originalFetch
   }

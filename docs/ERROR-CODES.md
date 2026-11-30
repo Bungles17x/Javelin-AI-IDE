@@ -24,7 +24,7 @@ Where the code appears:
 | `ER.0104` | The model returned no usable response | Empty stream or no content. Often a broken model file or a server crash mid-stream. |
 | `ER.0105` | The model configuration is invalid | Missing key for a hosted provider, non-https endpoint, remote URL on a local provider, or an unknown model id. |
 | `ER.0106` | The model call failed | A non-retryable HTTP error (400, 422, 5xx after retries) or an unexpected provider response. The summary includes the status and detail. |
-| `ER.0107` | The model is still busy with another request | A one-slot free route (Javelin Cloud Direct / Pollinations Classic) answered 429 after the request waited for the slot. Stopping a run does not cancel the provider's generation, so wait for the earlier reply to finish, then send again; a Pollinations API key allows parallel requests. |
+| `ER.0107` | The model is still busy with another request | A one-slot free route (Javelin Cloud Direct / Pollinations Classic) answered 429 after the request waited up to 180s for the slot. The route frees its slot only when the reply it is already generating ends (a plus-45s cooldown), and stopping a run in the IDE does not cancel that generation. Wait for the earlier reply to finish, then send again; a Pollinations API key allows parallel requests. |
 
 ## 02 — Loop bounds (the run was stopped to prevent a loop)
 

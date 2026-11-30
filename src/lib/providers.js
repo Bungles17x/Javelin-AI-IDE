@@ -678,13 +678,24 @@ async function streamCompletionUnqueued({
   // A provider that never answers must not leave the UI spinning forever.
   const timeoutMs = 200_000
   // How long a busy one-slot route is given to finish its previous request.
-  const BUSY_SLOT_WAIT_MS = 45_000
+  //
+  // The free pool serves one request per IP at a time and frees the slot only when
+  // its own generation ends, so a long reply keeps it busy for a minute or more
+  // after Stop; the pool's own cooldown is 45s on top of that. A window shorter
+  // than a full generation failed turns the user could have had by waiting.
+  const BUSY_SLOT_WAIT_MS = 180_000
   const controller = new AbortController()
   let timedOut = false
-  const timer = setTimeout(() => {
-    timedOut = true
-    controller.abort()
-  }, timeoutMs)
+  let timer = null
+  // The first-token limit starts once the slot is ours: time spent waiting for a
+  // busy route is not the model being slow.
+  const startClock = () => {
+    if (timer) return
+    timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, timeoutMs)
+  }
   const onCallerAbort = () => controller.abort()
   signal?.addEventListener?.('abort', onCallerAbort, { once: true })
 
@@ -713,6 +724,8 @@ async function streamCompletionUnqueued({
       busyWaitedMs += slept
       await waitForRetry(slept, controller.signal)
     }
+    // The route answered, so the generation clock starts now.
+    startClock()
   } catch (err) {
     if (signal?.aborted) throw err
     throw codeError(
