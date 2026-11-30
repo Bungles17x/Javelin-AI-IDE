@@ -901,6 +901,33 @@ html.dark .javelin-desktop-layout.is-chat-view .javelin-assistant-column {
   margin-top: 4px;
 }
 
+/* A model's reasoning channel, shown above its answer. Dim and quiet so the
+   reply stays primary, but readable while it streams. */
+.msg-thinking {
+  margin: 0 0 8px;
+  padding: 2px 0 2px 10px;
+  border-left: 2px solid rgba(100, 116, 139, 0.35);
+  color: var(--gpt-muted, #64748b);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.msg-thinking-label {
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  opacity: 0.85;
+  margin-bottom: 2px;
+}
+
+.msg-thinking-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.msg-thinking.is-live .msg-thinking-label { opacity: 1; }
+
 .msg-stream-text {
   overflow-wrap: anywhere;
   white-space: pre-wrap;

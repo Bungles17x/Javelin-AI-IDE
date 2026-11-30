@@ -1994,6 +1994,9 @@ function App() {
       const controller = new AbortController()
       chatAbortsRef.current.add(controller)
       let acc = ''
+      let reasonAcc = ''
+      let reasonPushed = ''
+      let reasonTimer = 0
       let streamTimer = 0
       let lastPushed = ''
       let firstTokenAt = 0
@@ -2004,10 +2007,24 @@ function App() {
           message.id === assistantId ? { ...message, content: nextContent } : message
         )))
       }
+      // Reasoning arrives before and between answer tokens. It is kept on the
+      // message so the bubble can show it, and never merged into the answer.
+      const updateReasoning = (nextReasoning) => {
+        reasonPushed = nextReasoning
+        setMessages((prev) => prev.map((message) => (
+          message.id === assistantId ? { ...message, reasoning: nextReasoning } : message
+        )))
+      }
       const clearStreamTimer = () => {
         if (streamTimer) {
           window.clearTimeout(streamTimer)
           streamTimer = 0
+        }
+      }
+      const clearReasonTimer = () => {
+        if (reasonTimer) {
+          window.clearTimeout(reasonTimer)
+          reasonTimer = 0
         }
       }
       const flushAssistant = () => {
@@ -2020,7 +2037,7 @@ function App() {
         const firstTokenMs = firstTokenAt ? Math.max(0, Math.round(firstTokenAt - startedAt)) : 0
         setMessages((prev) => prev.map((message) => (
           message.id === assistantId
-            ? { ...message, content: acc, metrics: { firstTokenMs, totalMs, chars: acc.length } }
+            ? { ...message, content: acc, reasoning: reasonAcc, metrics: { firstTokenMs, totalMs, chars: acc.length } }
             : message
         )))
       }
@@ -2041,6 +2058,17 @@ function App() {
           }, 50)
         }
       }
+      const applyReasoning = (delta) => {
+        reasonAcc += delta
+        // Same 50 ms batching as the answer: reasoning is the fastest part of a
+        // stream, and one state write per thought token would stall the thread.
+        if (!reasonTimer) {
+          reasonTimer = window.setTimeout(() => {
+            reasonTimer = 0
+            if (reasonPushed !== reasonAcc) updateReasoning(reasonAcc)
+          }, 50)
+        }
+      }
       const runReply = async () => {
         await streamChat({
           providerId,
@@ -2050,6 +2078,7 @@ function App() {
           messages: apiHistory,
           signal: controller.signal,
           onToken: applyToken,
+          onReasoning: applyReasoning,
           onUsage: (payload) => recordAccountTokens(tokensForExchange(payload)),
         })
 
@@ -2058,8 +2087,12 @@ function App() {
         // the echo. One retry only: a model that echoes twice will not learn.
         if (isEcho(acc, content)) {
           clearStreamTimer()
+          clearReasonTimer()
           acc = ''
+          reasonAcc = ''
+          reasonPushed = ''
           updateAssistant('')
+          updateReasoning('')
           await streamChat({
             providerId,
             baseUrl: baseUrl || provider.baseUrl,
@@ -2071,6 +2104,7 @@ function App() {
             ],
             signal: controller.signal,
             onToken: applyToken,
+            onReasoning: applyReasoning,
             onUsage: (payload) => recordAccountTokens(tokensForExchange(payload)),
           })
         }
@@ -2103,6 +2137,7 @@ function App() {
         }
       } finally {
         clearStreamTimer()
+        clearReasonTimer()
         chatAbortsRef.current.delete(controller)
         finishChatResponse()
         textareaRef.current?.focus()
@@ -4223,6 +4258,12 @@ const Message = memo(function Message({ message, messageId, isStreaming, onPlay,
           isUser ? 'msg-user' : 'msg-assistant'
         }`}
       >
+        {!isUser && message.reasoning ? (
+          <div className={`msg-thinking${isStreaming && !message.content ? ' is-live' : ''}`}>
+            <div className="msg-thinking-label">&gt;thinking...</div>
+            <div className="msg-thinking-text">{message.reasoning}</div>
+          </div>
+        ) : null}
         {isUser ? (
           <>
             <MessageAttachments attachments={message.attachments} />
@@ -4246,7 +4287,7 @@ const Message = memo(function Message({ message, messageId, isStreaming, onPlay,
             : richText
               ? <Markdown>{message.content}</Markdown>
               : <div className="msg-plain-text">{plainTextFromMarkdown(message.content)}</div>
-        ) : (
+        ) : message.reasoning ? null : (
           <span className="inline-flex items-center gap-2 text-sm text-muted-foreground">
             <span className="h-4 w-4 animate-spin rounded-full border-2 border-muted-foreground border-t-transparent" />
             Thinking...

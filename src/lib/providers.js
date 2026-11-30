@@ -465,6 +465,7 @@ export function modelsFor(providerId, customModel) {
  * @param {object[]} [opts.tools] OpenAI-format tool definitions
  * @param {(delta: string) => void} [opts.onToken]
  * @param {(call: {id: string, name: string, args: any}) => void} [opts.onToolCall]
+ * @param {(delta: string) => void} [opts.onReasoning] streamed reasoning/thinking text, when the model sends it
  * @param {AbortSignal} [opts.signal]
  * @param {number} [opts.temperature]
  * @param {number} [opts.maxTokens] optional output cap for short tasks such as chat and titles
@@ -488,6 +489,7 @@ async function streamCompletionUnqueued({
   tools,
   onToken,
   onToolCall,
+  onReasoning,
   signal,
   temperature = 0.2,
   maxTokens,
@@ -642,7 +644,7 @@ async function streamCompletionUnqueued({
     throw codeError(new Error(`Provider error ${res.status}: ${detail}`), statusCode)
   }
 
-  return readStream(res, { onToken, onToolCall, signal })
+  return readStream(res, { onToken, onToolCall, onReasoning, signal })
 }
 
 function waitForRetry(ms, signal) {
@@ -688,11 +690,19 @@ export function isLocalOllamaEndpoint(baseUrl) {
  * Tool calls stream as partial JSON, so we buffer arguments per call index and only
  * parse them once the stream ends.
  */
-export async function readStream(res, { onToken, onToolCall, signal } = {}) {
+export async function readStream(res, { onToken, onToolCall, onReasoning, signal } = {}) {
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
   let content = ''
+  // Models with a reasoning channel stream it separately from the answer.
+  // OpenAI-compatible servers disagree on the key, so accept every common one
+  // and never let reasoning leak into the reply text.
+  let reasoning = ''
+  const reasoningText = (delta) => {
+    const value = delta.reasoning_content ?? delta.reasoning ?? delta.thinking
+    return typeof value === 'string' ? value : ''
+  }
   let finishReason = 'stop'
   let usage = null
   const toolCalls = []
@@ -737,6 +747,11 @@ export async function readStream(res, { onToken, onToolCall, signal } = {}) {
           content += delta.content
           onToken?.(delta.content)
         }
+        const thought = reasoningText(delta)
+        if (thought) {
+          reasoning += thought
+          onReasoning?.(thought)
+        }
         for (const tc of delta.tool_calls ?? []) {
           const call = ensureCall(tc.index ?? 0)
           if (tc.id) call.id = tc.id
@@ -777,6 +792,7 @@ export async function readStream(res, { onToken, onToolCall, signal } = {}) {
     toolCalls: parsed,
     finishReason,
     usage,
+    reasoning,
   }
 }
 

@@ -79,6 +79,7 @@ export async function streamChat({
   model,
   messages,
   onToken,
+  onReasoning,
   onUsage,
   signal,
   providerId = DEFAULT_PROVIDER,
@@ -120,6 +121,7 @@ export async function streamChat({
     messages: [{ role: 'system', content: SYSTEM_PROMPT }, ...prepared],
     maxTokens: outputLimit,
     onToken,
+    onReasoning,
     signal,
   })
   onUsage?.({
