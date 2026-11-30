@@ -478,7 +478,7 @@ async function requestCompletionUnqueued({
         const error = new Error(
           response.status === 413
             ? `Provider error 413: this route accepts ${ceiling} per request, counting messages and tools. ` +
-              'The request was already trimmed to fit, so the conversation has outgrown it. Start a new task, ' +
+              'The request was compressed as far as it can go and the route still refused it. Start a new task, ' +
               'add a Pollinations API key at https://enter.pollinations.ai, or choose a provider with a larger context in Settings.'
             : `Provider error ${response.status}: ${detail || response.statusText}`,
         )

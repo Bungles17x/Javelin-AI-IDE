@@ -101,6 +101,52 @@ console.log('\n5. A provider without a ceiling is never trimmed')
   check('the content is intact', fitted.messages[0].content.length === 200_000)
 }
 
+console.log('\n6. One oversized message cannot force a 413')
+{
+  const messages = [
+    { role: 'system', content: 'Operating rules. '.repeat(500) },
+    { role: 'user', content: `Fix the build. ${'pasted file line\n'.repeat(5_000)}` },
+  ]
+  const fitted = fitRequestToPromptLimit(messages, undefined, 16_000)
+  check('the raw request really was over the ceiling', measureRequestChars(messages) > 16_000)
+  check('the request now fits', fitted.chars <= 16_000, String(fitted.chars))
+  check('it fits with headroom for the provider\u2019s own accounting',
+    fitted.chars <= Math.floor(16_000 * 0.9), String(fitted.chars))
+  check('the start of the task is kept',
+    fitted.messages[1].content.startsWith('Fix the build.'), fitted.messages[1].content.slice(0, 40))
+  check('the message is marked as shortened',
+    fitted.messages[1].content.includes('omitted to fit'))
+}
+
+console.log('\n7. An agent request with a full tool set and a long system prompt still fits')
+{
+  const messages = [
+    { role: 'system', content: 'A'.repeat(10_304) },
+    { role: 'system', content: 'Project map. '.repeat(200) },
+    { role: 'user', content: 'Fix the Unity player controller and run the tests.' },
+  ]
+  const tools = Array.from({ length: 17 }, (_, index) => ({
+    type: 'function',
+    function: {
+      name: `tool_${index}`,
+      description: 'd'.repeat(300),
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string', description: 'p'.repeat(120) } },
+        required: ['path'],
+      },
+    },
+  }))
+  const fitted = fitRequestToPromptLimit(messages, tools, 16_000)
+  check('the raw request really was over the ceiling', measureRequestChars(messages, tools) > 16_000)
+  check('the request now fits with headroom', fitted.chars <= Math.floor(16_000 * 0.9), String(fitted.chars))
+  check('every tool is still offered', fitted.tools.length === tools.length)
+  check('required arguments survive', fitted.tools.every((tool) => tool.function.parameters.required[0] === 'path'))
+  check('the tool contract keeps some prose', fitted.tools.some((tool) => tool.function.description))
+  check('the task message survives intact',
+    fitted.messages.at(-1).content === 'Fix the Unity player controller and run the tests.')
+}
+
 if (failures) {
   console.error(`\n${failures} check(s) failed\n`)
   process.exit(1)

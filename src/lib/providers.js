@@ -386,6 +386,43 @@ function compactToolDefinition(tool) {
 const PROMPT_TRIM_MARKER = '\n… [omitted to fit this provider\u2019s prompt limit]'
 
 /**
+ * How much of the published ceiling a request may actually use.
+ *
+ * The route counts the JSON it receives: source code arrives with escaped
+ * newlines and quotes, and every message carries a role and tool metadata that
+ * `measureRequestChars` only approximates. Filling the ceiling exactly left
+ * requests that were still answered with 413, so trimming aims below it.
+ */
+const PROMPT_SAFETY_RATIO = 0.9
+
+/** The smallest amount of any one message that is worth keeping when squeezing. */
+const PROMPT_TRIM_FLOOR = 80
+
+/** Strip every description, keeping names, types, enums and required arguments. */
+function minimalToolDefinition(tool) {
+  const fn = tool?.function
+  if (!fn) return tool
+  const stripParameter = (parameter) => {
+    if (!parameter || typeof parameter !== 'object') return parameter
+    const { description, ...rest } = parameter
+    return rest
+  }
+  const parameters = fn.parameters && typeof fn.parameters === 'object'
+    ? {
+      ...fn.parameters,
+      ...(fn.parameters.properties
+        ? {
+          properties: Object.fromEntries(
+            Object.entries(fn.parameters.properties).map(([key, value]) => [key, stripParameter(value)]),
+          ),
+        }
+        : {}),
+    }
+    : fn.parameters
+  return { type: tool.type ?? 'function', function: { name: fn.name, parameters } }
+}
+
+/**
  * Fit a request into a provider's character ceiling.
  *
  * Order matters. Tool schemas lose their prose first — a terse tool still works,
@@ -399,37 +436,97 @@ const PROMPT_TRIM_MARKER = '\n… [omitted to fit this provider\u2019s prompt li
 export function fitRequestToPromptLimit(messages, tools, limit) {
   const list = Array.isArray(messages) ? messages.map((message) => ({ ...message })) : []
   let defs = Array.isArray(tools) && tools.length ? tools : undefined
-  const max = Number.isFinite(limit) && limit > 0 ? limit : Infinity
+  const ceiling = Number.isFinite(limit) && limit > 0 ? limit : Infinity
+  // Aim below the published ceiling, never at it: see PROMPT_SAFETY_RATIO.
+  const max = Number.isFinite(ceiling)
+    ? Math.max(PROMPT_TRIM_FLOOR * 4, Math.floor(ceiling * PROMPT_SAFETY_RATIO))
+    : Infinity
   const total = () => measureRequestChars(list, defs)
   const before = total()
   if (before <= max) return { messages: list, tools: defs, chars: before, trimmed: false }
 
-  if (defs && contentChars(defs) > max * 0.4) {
-    defs = defs.map(compactToolDefinition)
-  }
-
+  /**
+   * Shorten one message, keeping its head. Text parts of a multimodal message are
+   * trimmed too, so a pasted file or image caption cannot hold the request over
+   * the ceiling.
+   */
   const shorten = (index, keep) => {
-    const content = list[index]?.content
-    if (typeof content !== 'string' || content.length <= keep) return
-    list[index] = { ...list[index], content: `${content.slice(0, keep)}${PROMPT_TRIM_MARKER}` }
+    const message = list[index]
+    const content = message?.content
+    if (typeof content === 'string') {
+      if (content.length <= keep) return
+      list[index] = { ...message, content: `${content.slice(0, keep)}${PROMPT_TRIM_MARKER}` }
+      return
+    }
+    if (!Array.isArray(content)) return
+    const textSize = content.reduce((sum, part) => sum + (typeof part?.text === 'string' ? part.text.length : 0), 0)
+    if (textSize <= keep) return
+    let room = Math.max(0, keep)
+    let changed = false
+    const next = content.map((part) => {
+      if (typeof part?.text !== 'string') return part
+      if (part.text.length <= room) {
+        room -= part.text.length
+        return part
+      }
+      const text = `${part.text.slice(0, room)}${PROMPT_TRIM_MARKER}`
+      room = 0
+      changed = true
+      return { ...part, text }
+    })
+    if (changed) list[index] = { ...message, content: next }
   }
 
-  const protectedIndex = list.findIndex((message) => message.role === 'user')
-  for (const keep of [800, 200, 60]) {
-    for (let index = 1; index < list.length && total() > max; index += 1) {
-      if (index === protectedIndex) continue
+  // 1. Tool prose is the cheapest thing to lose: a terse tool still works, while a
+  //    missing tool breaks the run. This always runs when the request is over.
+  if (defs) defs = defs.map(compactToolDefinition)
+
+  // 2. Older turns lose their text next, oldest and largest first. Nothing is
+  //    dropped, so every tool call keeps its result.
+  for (const keep of [2_000, 800, 200, 60]) {
+    if (total() <= max) break
+    for (let index = 0; index < list.length && total() > max; index += 1) {
+      if (list[index]?.role === 'system') continue
       shorten(index, keep)
     }
-    if (total() <= max) break
   }
 
-  // Last resort: the operating rules are shortened only when nothing else is left.
-  for (let index = 0; index < list.length && total() > max; index += 1) {
-    if (list[index]?.role !== 'system') continue
-    shorten(index, Math.max(400, Math.floor(max * 0.15)))
+  // 3. The operating rules survive longer than the transcript, because the agent
+  //    needs the tool contract more than it needs an old reply.
+  if (total() > max) {
+    const keep = Math.max(400, Math.floor(max * 0.15))
+    for (let index = 0; index < list.length && total() > max; index += 1) {
+      if (list[index]?.role === 'system') shorten(index, keep)
+    }
   }
 
-  return { messages: list, tools: defs, chars: total(), trimmed: true }
+  // 4. Tool descriptions go entirely before any message is cut further.
+  if (total() > max && defs) defs = defs.map(minimalToolDefinition)
+
+  // 5. Guarantee: a single oversized message (a pasted file, or the first task
+  //    instruction) can no longer keep the whole request above the ceiling. The
+  //    largest remaining text block is squeezed until the request fits, so the
+  //    send never ends in a 413 the user cannot act on.
+  for (let guard = 0; guard < 200 && total() > max; guard += 1) {
+    let largest = -1
+    let largestSize = 0
+    for (let index = 0; index < list.length; index += 1) {
+      const size = contentChars(list[index]?.content)
+      if (size > largestSize) {
+        largest = index
+        largestSize = size
+      }
+    }
+    if (largest < 0 || largestSize <= PROMPT_TRIM_FLOOR) break
+    const excess = total() - max
+    const keep = Math.max(
+      PROMPT_TRIM_FLOOR,
+      largestSize - excess - PROMPT_TRIM_MARKER.length - 32,
+    )
+    shorten(largest, keep)
+  }
+
+  return { messages: list, tools: defs, chars: total(), trimmed: true, limit: ceiling }
 }
 
 /** Actionable text for a provider that still answers 413 after trimming. */
@@ -438,7 +535,7 @@ function promptTooLongMessage(provider, providerId) {
   const ceiling = Number.isFinite(limit) ? `${limit.toLocaleString()} characters` : 'a limited prompt'
   return (
     `Provider error 413: ${provider.label ?? providerId} accepts ${ceiling} per request, counting messages and tools. ` +
-    'The request was already trimmed to fit, so this conversation has outgrown the free route. Start a new chat, ' +
+    'The request was compressed as far as it can go and the route still refused it. Start a new chat, ' +
     'or add a Pollinations API key at https://enter.pollinations.ai (it unlocks long prompts and every model), ' +
     'or pick a provider with a larger context in Settings.'
   )
