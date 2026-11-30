@@ -62,3 +62,21 @@ export function enqueueProviderRequest(providerId, task, signal) {
 export function providerHasSingleRequestSlot(providerId) {
   return SINGLE_REQUEST_PROVIDERS.has(providerId)
 }
+
+/**
+ * Message for a one-slot provider that is still answering another request.
+ *
+ * Stopping a run in the IDE aborts our own fetch but not the provider's own
+ * generation, so the slot can stay busy for a while after Stop. Saying that
+ * plainly is more useful than repeating the provider's rate-limit string, and
+ * it keeps the failure from reading like a rejected API key.
+ */
+export function providerBusyMessage(waitedMs = 0) {
+  const waited = waitedMs >= 1_000 ? ` This request waited ${Math.round(waitedMs / 1000)}s for the slot and it is still busy;` : ''
+  return (
+    'The free route is still answering your previous request, and it allows one request at a time per IP.' +
+    `${waited} stopping a run here does not cancel the reply the provider is already generating. ` +
+    'Wait for that earlier reply to finish, then send again, or add a Pollinations API key at ' +
+    'https://enter.pollinations.ai to run requests in parallel.'
+  )
+}

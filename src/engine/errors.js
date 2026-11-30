@@ -26,6 +26,7 @@ export const ERROR_CODES = Object.freeze({
   MODEL_EMPTY: 'ER.0104',
   MODEL_CONFIG: 'ER.0105',
   MODEL_FAILED: 'ER.0106',
+  MODEL_BUSY: 'ER.0107',
 
   STEP_LIMIT: 'ER.0201',
   NO_ACTION: 'ER.0202',
@@ -57,6 +58,7 @@ export const ERROR_TITLES = Object.freeze({
   [ERROR_CODES.MODEL_EMPTY]: 'The model returned no usable response',
   [ERROR_CODES.MODEL_CONFIG]: 'The model configuration is invalid',
   [ERROR_CODES.MODEL_FAILED]: 'The model call failed',
+  [ERROR_CODES.MODEL_BUSY]: 'The model is still busy with another request',
   [ERROR_CODES.STEP_LIMIT]: 'The step limit was reached',
   [ERROR_CODES.NO_ACTION]: 'The model never took a tool action',
   [ERROR_CODES.IDENTICAL_RESPONSES]: 'The model repeated the same response',
@@ -114,6 +116,12 @@ export function classifyModelError(error) {
   // credential. The size failure is checked first so it reports as a failed call.
   if (/\b413\b|prompt too long|too many characters|context length|maximum context/i.test(message)) {
     return ERROR_CODES.MODEL_FAILED
+  }
+  // A one-slot free route answers 429 while its previous request is still running,
+  // and its text advertises an API key for parallel requests. That used to be read
+  // as a rejected credential, which sent people to fix a key that was never used.
+  if (/\b429\b|still running|still busy|still answering|one request at a time|too many requests|rate limit/i.test(message)) {
+    return ERROR_CODES.MODEL_BUSY
   }
   if (/requires an api key|api.key|unauthorized|invalid api|401\b|403\b|authentication/i.test(message)) {
     return ERROR_CODES.MODEL_AUTH

@@ -1,7 +1,7 @@
 import { TOOL_DEFS } from './agentTools.js'
 import { canonicalizeToolCall } from '../core/tools.js'
 import { codeError, ERROR_CODES } from '../engine/errors.js'
-import { enqueueProviderRequest, providerHasSingleRequestSlot } from './providerQueue.js'
+import { enqueueProviderRequest, providerBusyMessage, providerHasSingleRequestSlot } from './providerQueue.js'
 
 /**
  * Provider layer.
@@ -677,6 +677,8 @@ async function streamCompletionUnqueued({
 
   // A provider that never answers must not leave the UI spinning forever.
   const timeoutMs = 200_000
+  // How long a busy one-slot route is given to finish its previous request.
+  const BUSY_SLOT_WAIT_MS = 45_000
   const controller = new AbortController()
   let timedOut = false
   const timer = setTimeout(() => {
@@ -686,23 +688,30 @@ async function streamCompletionUnqueued({
   const onCallerAbort = () => controller.abort()
   signal?.addEventListener?.('abort', onCallerAbort, { once: true })
 
-  // A just-cancelled or just-finished request can still be running at the provider
-  // for a moment. Wait and retry a 429 for one-slot providers instead of showing a
-  // rate-limit error the user cannot act on.
+  // A just-cancelled or just-finished request can still be running at the provider.
+  // Stopping a reply in the IDE aborts our fetch, not the provider's generation, so a
+  // one-slot route can answer 429 for a while afterwards. Wait for the slot instead of
+  // failing a turn the user has to retry by hand.
   const retryBusy = providerHasSingleRequestSlot(selectedProviderId)
-  let busyRetries = 0
+  const busyDeadline = Date.now() + BUSY_SLOT_WAIT_MS
+  let busyWaits = 0
+  let busyWaitedMs = 0
   let res
   try {
     for (;;) {
       res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal })
-      if (!retryBusy || res.status !== 429 || busyRetries >= 2) break
-      await res.text().catch(() => {})
-      busyRetries += 1
+      if (!retryBusy || res.status !== 429) break
+      const remaining = busyDeadline - Date.now()
+      if (remaining <= 0) break
       const retryAfter = Number(res.headers.get('retry-after'))
       const waitMs = Number.isFinite(retryAfter) && retryAfter > 0
-        ? Math.min(5_000, retryAfter * 1000)
-        : busyRetries * 1_000
-      await waitForRetry(waitMs, controller.signal)
+        ? Math.min(10_000, retryAfter * 1000)
+        : Math.min(5_000, 1_000 * (busyWaits + 1))
+      busyWaits += 1
+      await res.text().catch(() => {})
+      const slept = Math.min(waitMs, remaining)
+      busyWaitedMs += slept
+      await waitForRetry(slept, controller.signal)
     }
   } catch (err) {
     if (signal?.aborted) throw err
@@ -733,6 +742,9 @@ async function streamCompletionUnqueued({
     }
     if (res.status === 413) {
       throw codeError(new Error(promptTooLongMessage(provider, selectedProviderId)), ERROR_CODES.MODEL_FAILED)
+    }
+    if (res.status === 429) {
+      throw codeError(new Error(providerBusyMessage(busyWaitedMs)), ERROR_CODES.MODEL_BUSY)
     }
     if (res.status === 404) {
       throw codeError(new Error(`Model "${model}" not found (404) at ${url}. ${provider.help}`), ERROR_CODES.MODEL_CONFIG)

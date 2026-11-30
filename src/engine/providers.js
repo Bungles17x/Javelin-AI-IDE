@@ -24,13 +24,19 @@ import {
   promptCharLimit,
   salvageToolCallsFromText,
 } from '../lib/providers.js'
-import { enqueueProviderRequest } from '../lib/providerQueue.js'
+import {
+  enqueueProviderRequest,
+  providerBusyMessage,
+  providerHasSingleRequestSlot,
+} from '../lib/providerQueue.js'
 import { LOCAL_MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS } from './limits.js'
 
 /** Extra attempts after the first request. */
 export const MAX_MODEL_RETRIES = 2
 export const DEFAULT_TIMEOUT_MS = 200_000
 export const DEFAULT_IDLE_TIMEOUT_MS = 45_000
+/** How long a busy one-slot route is given to finish its previous request. */
+export const DEFAULT_BUSY_WAIT_MS = 45_000
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
 
@@ -370,6 +376,7 @@ async function requestCompletionUnqueued({
   maxRetries = MAX_MODEL_RETRIES,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS,
+  busyWaitMs = DEFAULT_BUSY_WAIT_MS,
   toolChoice,
   onToken,
   onRetry,
@@ -450,14 +457,35 @@ async function requestCompletionUnqueued({
     }
 
     try {
+      // A one-slot free route answers 429 while its previous request is still
+      // running, and stopping a run in the IDE does not cancel the provider's own
+      // generation. Wait for the slot to clear instead of failing the turn.
+      const busyProvider = providerHasSingleRequestSlot(transport.providerId)
+      const busyDeadline = Date.now() + busyWaitMs
+      let busyWaits = 0
+      let busyWaitedMs = 0
       let response
       try {
-        response = await fetch(transport.url, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(body),
-          signal: controller.signal,
-        })
+        for (;;) {
+          response = await fetch(transport.url, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(body),
+            signal: controller.signal,
+          })
+          if (!busyProvider || response.status !== 429) break
+          const remaining = busyDeadline - Date.now()
+          if (remaining <= 0) break
+          const retryAfter = Number(response.headers.get('retry-after'))
+          const waitMs = Number.isFinite(retryAfter) && retryAfter > 0
+            ? Math.min(10_000, retryAfter * 1000)
+            : Math.min(5_000, 1_000 * (busyWaits + 1))
+          busyWaits += 1
+          await response.text().catch(() => {})
+          const slept = Math.min(waitMs, remaining)
+          busyWaitedMs += slept
+          await sleep(slept, controller.signal)
+        }
       } catch (error) {
         if (signal?.aborted) throw abortError()
         if (timedOut) throw new Error(timedOut)
@@ -480,7 +508,9 @@ async function requestCompletionUnqueued({
             ? `Provider error 413: this route accepts ${ceiling} per request, counting messages and tools. ` +
               'The request was compressed as far as it can go and the route still refused it. Start a new task, ' +
               'add a Pollinations API key at https://enter.pollinations.ai, or choose a provider with a larger context in Settings.'
-            : `Provider error ${response.status}: ${detail || response.statusText}`,
+            : response.status === 429
+              ? providerBusyMessage(busyWaitedMs)
+              : `Provider error ${response.status}: ${detail || response.statusText}`,
         )
         error.status = response.status
         throw error

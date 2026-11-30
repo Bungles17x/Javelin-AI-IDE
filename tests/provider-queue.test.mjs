@@ -1,6 +1,7 @@
 import { enqueueProviderRequest } from '../src/lib/providerQueue.js'
 import { streamCompletion } from '../src/lib/providers.js'
 import { requestCompletion } from '../src/engine/providers.js'
+import { classifyModelError, ERROR_CODES } from '../src/engine/errors.js'
 
 let failures = 0
 function check(name, condition, detail = '') {
@@ -160,6 +161,89 @@ console.log('\n6. A one-slot provider that is still busy is retried')
     })
     check('the busy request is sent again', calls === 2, String(calls))
     check('the retried request returns its answer', result.content === 'after retry', result.content)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+}
+
+console.log('\n7. A busy one-slot route is not reported as a rejected credential')
+{
+  // The provider's own wording: it mentions "API key" while explaining that one
+  // request runs at a time, which used to be classified as ER.0102.
+  const message =
+    'Provider error 429: Your previous request is still running. The Classic API answers 1 request at a time per IP. ' +
+    'Wait for it to finish, or run requests in parallel with a Pollinations API key at https://enter.pollinations.ai/?ref=text'
+  check('a busy 429 classifies as ER.0107',
+    classifyModelError(new Error(message)) === ERROR_CODES.MODEL_BUSY,
+    classifyModelError(new Error(message)))
+  check('a plain 429 classifies as ER.0107',
+    classifyModelError(new Error('Provider error 429: too many requests')) === ERROR_CODES.MODEL_BUSY)
+  check('a real rejected key still classifies as ER.0102',
+    classifyModelError(new Error('Provider error 401: invalid api key')) === ERROR_CODES.MODEL_AUTH)
+}
+
+console.log('\n8. Chat waits for a busy slot instead of failing the send')
+{
+  const originalFetch = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls += 1
+    if (calls <= 3) {
+      return new Response(JSON.stringify({ error: { message: 'Your previous request is still running.' } }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json', 'Retry-After': '0.01' },
+      })
+    }
+    return new Response('data: {"choices":[{"delta":{"content":"after waiting"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    })
+  }
+  try {
+    const result = await streamCompletion({
+      providerId: 'javelinclouddirect',
+      model: 'openai-fast',
+      messages: [{ role: 'user', content: 'chat while busy' }],
+    })
+    check('every busy answer is waited out', calls === 4, String(calls))
+    check('the reply arrives once the slot clears', result.content === 'after waiting', result.content)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+}
+
+console.log('\n9. The agent transport waits for a busy slot too')
+{
+  const originalFetch = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls += 1
+    if (calls <= 2) {
+      return new Response(JSON.stringify({ error: { message: 'Your previous request is still running.' } }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json', 'Retry-After': '0.01' },
+      })
+    }
+    return new Response('data: {"choices":[{"delta":{"content":"agent ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    })
+  }
+  try {
+    const result = await requestCompletion({
+      transport: {
+        providerId: 'javelinclouddirect',
+        model: 'openai-fast',
+        endpoint: 'https://text.pollinations.ai/openai',
+        url: 'https://text.pollinations.ai/openai/chat/completions',
+        hosted: true,
+        keyless: true,
+      },
+      messages: [{ role: 'user', content: 'agent while busy' }],
+      maxRetries: 0,
+    })
+    check('the busy answers are retried in the same turn', calls === 3, String(calls))
+    check('the agent turn succeeds once the slot clears', result.content === 'agent ok', result.content)
   } finally {
     globalThis.fetch = originalFetch
   }
